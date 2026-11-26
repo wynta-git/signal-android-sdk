@@ -5,6 +5,8 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.core.content.ContextCompat
@@ -16,6 +18,7 @@ import com.signalsdk.models.NotificationCta
 import com.signalsdk.models.NotificationMedia
 import com.signalsdk.models.PushNotificationPayload
 import com.signalsdk.models.SDKResponse
+import com.signalsdk.models.TelegramLinkResult
 import com.signalsdk.services.DeviceService
 import com.signalsdk.services.EventService
 import com.signalsdk.services.IdentityService
@@ -23,6 +26,7 @@ import com.signalsdk.services.LifecycleService
 import com.signalsdk.services.NotificationInboxService
 import com.signalsdk.services.PushNotificationBuilder
 import com.signalsdk.services.SessionService
+import com.signalsdk.services.TelegramService
 import com.signalsdk.services.TriggerEngine
 import com.signalsdk.services.TriggerEvent
 import com.signalsdk.services.toJsonObject
@@ -70,6 +74,7 @@ object SignalSDK {
     private lateinit var appContext: Context
     private lateinit var eventService: EventService
     private lateinit var identityService: IdentityService
+    private val telegramService = TelegramService()
     private lateinit var lifecycleService: LifecycleService
     private lateinit var notificationInboxService: NotificationInboxService
 
@@ -375,6 +380,64 @@ object SignalSDK {
     fun clearIdentity() {
         updateState { copy(userId = null) }
         Logger.log("Identity cleared")
+    }
+
+    // ── Telegram ──────────────────────────────────────────────────────────────
+
+    /**
+     * Link the logged-in player's account to the brand's Telegram bot.
+     *
+     * Requests a one-time link for the current identity (the user ID set with [setIdentity]) and
+     * opens it straight away — in the Telegram app, or the browser if Telegram isn't installed.
+     * The player presses Start in Telegram; the backend links the account and the bot replies
+     * "You're connected!". Nothing else is needed from the app.
+     *
+     * Call it after login (not with the anonymous identity), e.g. from a "Connect Telegram" button.
+     *
+     * @param callback Optional result callback, invoked on the main thread. See [TelegramLinkResult]
+     *                 for the error codes.
+     */
+    fun linkTelegram(callback: ((TelegramLinkResult) -> Unit)? = null) {
+        val current = state
+        val clientId = current.clientId
+        val clientSecret = current.clientSecret
+        if (!current.initialized || clientId == null || clientSecret == null) {
+            callback?.invoke(TelegramLinkResult(false, errorCode = "not_initialized", error = "SDK not initialized. Call initSDK() first."))
+            return
+        }
+        val userId = current.userId
+        if (userId.isNullOrBlank()) {
+            callback?.invoke(TelegramLinkResult(false, errorCode = "no_identity", error = "No identity set. Call setIdentity() with the logged-in user first."))
+            return
+        }
+        // The backend ignores identify for "anon…" ids, so they can never be linked.
+        if (userId.startsWith("anon")) {
+            callback?.invoke(TelegramLinkResult(false, errorCode = "anonymous_identity", error = "Current identity is anonymous. Call linkTelegram() after login."))
+            return
+        }
+
+        scope.launch {
+            val result = telegramService.requestLinkToken(userId, clientId, clientSecret, current.baseUrl)
+            callback?.invoke(if (result.success) openTelegramLink(result) else result)
+        }
+    }
+
+    // Hands the t.me link to the system: the Telegram app if installed, otherwise the browser.
+    private fun openTelegramLink(result: TelegramLinkResult): TelegramLinkResult {
+        val activity = currentActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(result.url))
+        return try {
+            if (activity != null) {
+                activity.startActivity(intent)
+            } else {
+                appContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            Logger.log("linkTelegram: opened link for @${result.botUsername}")
+            result
+        } catch (e: Exception) {
+            Logger.error("linkTelegram: couldn't open ${result.url}", e)
+            result.copy(success = false, errorCode = "open_failed", error = e.message ?: "No app can open the Telegram link")
+        }
     }
 
     // ── Events ────────────────────────────────────────────────────────────────
