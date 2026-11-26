@@ -394,6 +394,17 @@ SignalSDK.linkTelegram { result ->
 }
 ```
 
+From **Java**, the callback is a Kotlin `(TelegramLinkResult) -> Unit`, so the lambda must end with `return Unit.INSTANCE;` (`import kotlin.Unit;`):
+
+```java
+SignalSDK.INSTANCE.linkTelegram(result -> {
+    if (!result.getSuccess()) {
+        Log.w("Signal", "Telegram link failed: " + result.getErrorCode() + " – " + result.getError());
+    }
+    return Unit.INSTANCE;
+});
+```
+
 The callback runs on the main thread with a `TelegramLinkResult` (`success`, `url`, `botUsername`, `errorCode`, `error`):
 
 | `errorCode` | Meaning |
