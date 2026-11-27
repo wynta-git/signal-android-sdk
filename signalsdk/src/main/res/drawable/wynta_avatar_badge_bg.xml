@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "avatar" template's badge circle. The solid color is the default when the app sets no
+     notification color; PushNotificationBuilder recolors it with setColorFilter otherwise
+     (which tints the whole drawable, so the white ring is a separate drawable,
+     wynta_avatar_badge_ring, on the parent). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#4DD0E1" />
+</shape>

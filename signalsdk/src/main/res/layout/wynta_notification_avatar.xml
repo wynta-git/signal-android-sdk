@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "avatar" template: a circular avatar on the left (the payload's image_url) with the app's
+     small notification icon in a colored circle on its bottom-right corner, and title/body to
+     its right. Used inside NotificationCompat.DecoratedCustomViewStyle, so the system header
+     (app name, timestamp) still renders above it. Unlike the other templates it fits the
+     ~64dp collapsed view, so collapsed and expanded use this same layout.
+     The avatar bitmap is cropped to a circle by PushNotificationBuilder (RemoteViews can't
+     clip an ImageView). Text colors follow the phone's light/dark mode, same as "standard". -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/wynta_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingTop="4dp"
+    android:paddingBottom="4dp">
+
+    <FrameLayout
+        android:layout_width="52dp"
+        android:layout_height="52dp">
+
+        <ImageView
+            android:id="@+id/wynta_avatar"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:scaleType="centerCrop" />
+
+        <!-- Badge: a circle (tinted with the notification color) with the white small icon on
+             top. Two ImageViews rather than a tinted background, because RemoteViews can only
+             tint a background drawable on API 31+, while setColorFilter works on every API. -->
+        <FrameLayout
+            android:id="@+id/wynta_avatar_badge"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="bottom|end"
+            android:background="@drawable/wynta_avatar_badge_ring"
+            android:padding="1.5dp">
+
+            <ImageView
+                android:id="@+id/wynta_avatar_badge_bg"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:src="@drawable/wynta_avatar_badge_bg" />
+
+            <ImageView
+                android:id="@+id/wynta_avatar_badge_icon"
+                android:layout_width="11dp"
+                android:layout_height="11dp"
+                android:layout_gravity="center"
+                android:scaleType="fitCenter" />
+
+        </FrameLayout>
+
+    </FrameLayout>
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="12dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/wynta_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textAppearance="@style/TextAppearance.Compat.Notification.Title"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/wynta_body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textAppearance="@style/TextAppearance.Compat.Notification"
+            android:textSize="13sp"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+    </LinearLayout>
+
+</LinearLayout>

@@ -49,6 +49,12 @@ internal object PushNotificationBuilder {
     private const val MAX_RICH_IMAGE_WIDTH_PX = 1080
     private const val RICH_IMAGE_CORNER_DP = 8f
 
+    // "avatar" template: placeholder id until the backend settles on the final template name —
+    // rename it here (and in the RN module / iOS SDK) when it does.
+    internal const val TEMPLATE_AVATAR = "avatar"
+    // Matches the 48dp wynta_avatar ImageView; the bitmap is cropped to a circle at this size.
+    private const val AVATAR_SIZE_DP = 48f
+
     fun show(context: Context, payload: PushNotificationPayload, smallIconResId: Int, defaultNotificationColor: Int?) {
         val notificationManager = NotificationManagerCompat.from(context)
 
@@ -68,12 +74,12 @@ internal object PushNotificationBuilder {
         val resolvedColor = resolveColor(brandedAccentColorHex, defaultNotificationColor)
 
         val template = when (payload.template) {
-            "standard", "branded", "hero_banner" -> payload.template
+            "standard", "branded", "hero_banner", TEMPLATE_AVATAR -> payload.template
             else -> {
                 Logger.log(
                     "PushNotificationBuilder: unrecognized template '${payload.template}' — rendering as " +
-                        "standard (title/body only). Expected exactly \"standard\", \"branded\", or " +
-                        "\"hero_banner\" — check for typos/spacing (e.g. \"hero banner\" vs \"hero_banner\")."
+                        "standard (title/body only). Expected exactly \"standard\", \"branded\", " +
+                        "\"hero_banner\", or \"$TEMPLATE_AVATAR\" — check for typos/spacing (e.g. \"hero banner\" vs \"hero_banner\")."
                 )
                 "standard"
             }
@@ -92,6 +98,7 @@ internal object PushNotificationBuilder {
             val views = when (template) {
                 "branded" -> buildBrandedView(context, payload, resolvedColor, image)
                 "hero_banner" -> buildHeroBannerView(context, payload)
+                TEMPLATE_AVATAR -> buildAvatarView(context, payload, icon, resolvedColor)
                 else -> buildStandardView(context, payload, image)
             }
             // Unlike accentColorHex/imageUrl/richImageUrl (scoped to their templates), textColor
@@ -258,6 +265,49 @@ internal object PushNotificationBuilder {
                 setViewLayoutHeight(R.id.wynta_root, heightDp, TypedValue.COMPLEX_UNIT_DIP)
             }
         }
+    }
+
+    // Circular avatar (the payload's image_url) with the app's small icon badged on its corner,
+    // title/body beside it. One layout for both collapsed and expanded, since it fits the ~64dp
+    // collapsed height. Falls back to the plain standard layout when there's no avatar image or
+    // the download fails — an empty circle next to the text would look broken.
+    private fun buildAvatarView(
+        context: Context,
+        payload: PushNotificationPayload,
+        smallIconResId: Int,
+        badgeColor: Int?
+    ): RemoteViews {
+        val avatar = payload.richImageUrl?.let { downloadBitmap(it) }?.let { circleCrop(context, it) }
+            ?: return buildStandardView(context, payload, null) // silent fallback, same as hero_banner
+
+        return RemoteViews(context.packageName, R.layout.wynta_notification_avatar).apply {
+            setTextViewText(R.id.wynta_title, payload.title)
+            setTextViewText(R.id.wynta_body, payload.body)
+            setImageViewBitmap(R.id.wynta_avatar, avatar)
+            // The small icon is a monochrome silhouette (alpha only), so it's drawn white on the
+            // badge circle. The circle takes the app's notification color when one is configured,
+            // else keeps the drawable's default.
+            setImageViewResource(R.id.wynta_avatar_badge_icon, smallIconResId)
+            setInt(R.id.wynta_avatar_badge_icon, "setColorFilter", Color.WHITE)
+            badgeColor?.let { setInt(R.id.wynta_avatar_badge_bg, "setColorFilter", it) }
+        }
+    }
+
+    // Center-crops to a square and masks to a circle at AVATAR_SIZE_DP (RemoteViews can't clip an
+    // ImageView to a shape, so the circle is baked into the bitmap — same approach as the
+    // rich image's rounded corners). Downscaling here also keeps the RemoteViews small.
+    private fun circleCrop(context: Context, source: Bitmap): Bitmap {
+        val sizePx = (AVATAR_SIZE_DP * context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val side = minOf(source.width, source.height)
+        val square = Bitmap.createBitmap(source, (source.width - side) / 2, (source.height - side) / 2, side, side)
+        val scaled = Bitmap.createScaledBitmap(square, sizePx, sizePx, true)
+
+        val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        Canvas(output).drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, paint)
+        return output
     }
 
     private fun buildContentIntent(context: Context, payload: PushNotificationPayload): PendingIntent? {
