@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- "avatar" template: a circular avatar on the left (the payload's image_url) with the app's
+<!-- "avatar" template: a circular avatar on the left (the payload's banner_url, else image_url) with the app's
      small notification icon in a colored circle on its bottom-right corner, and title/body to
      its right. Used inside NotificationCompat.DecoratedCustomViewStyle, so the system header
      (app name, timestamp) still renders above it. Unlike the other templates it fits the

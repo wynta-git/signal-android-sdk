@@ -49,8 +49,8 @@ internal object PushNotificationBuilder {
     private const val MAX_RICH_IMAGE_WIDTH_PX = 1080
     private const val RICH_IMAGE_CORNER_DP = 8f
 
-    // "avatar" template: placeholder id until the backend settles on the final template name —
-    // rename it here (and in the RN module / iOS SDK) when it does.
+    // "avatar" template — the value the backend sends in `template`. The avatar image comes
+    // in banner_url (image_url accepted as a fallback).
     internal const val TEMPLATE_AVATAR = "avatar"
     // Matches the 48dp wynta_avatar ImageView; the bitmap is cropped to a circle at this size.
     private const val AVATAR_SIZE_DP = 48f
@@ -267,7 +267,7 @@ internal object PushNotificationBuilder {
         }
     }
 
-    // Circular avatar (the payload's image_url) with the app's small icon badged on its corner,
+    // Circular avatar (the payload's banner_url, else image_url) with the app's small icon badged on its corner,
     // title/body beside it. One layout for both collapsed and expanded, since it fits the ~64dp
     // collapsed height. Falls back to the plain standard layout when there's no avatar image or
     // the download fails — an empty circle next to the text would look broken.
@@ -277,7 +277,8 @@ internal object PushNotificationBuilder {
         smallIconResId: Int,
         badgeColor: Int?
     ): RemoteViews {
-        val avatar = payload.richImageUrl?.let { downloadBitmap(it) }?.let { circleCrop(context, it) }
+        // The backend sends the avatar as banner_url (imageUrl here); image_url is a fallback.
+        val avatar = (payload.imageUrl ?: payload.richImageUrl)?.let { downloadBitmap(it) }?.let { circleCrop(context, it) }
             ?: return buildStandardView(context, payload, null) // silent fallback, same as hero_banner
 
         return RemoteViews(context.packageName, R.layout.wynta_notification_avatar).apply {
