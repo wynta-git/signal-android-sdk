@@ -26,10 +26,46 @@ internal data class PushNotificationPayload(
     val channel: String?,
     val templateId: String?,
     val actionId: String?,
-    val deepLink: String?
+    val deepLink: String?,
+    // "photo_carousel" only — image URLs, parsed from the JSON-encoded `slides` string.
+    // Empty when missing or malformed (the builder then falls back to standard).
+    val slides: List<String> = emptyList(),
+    // "countdown" / "countdown_bar" only. timerEndAtMs is when the countdown ends (epoch ms);
+    // when the backend didn't send timer_end_at it's taken as receipt + timer_minutes. Null when
+    // neither is usable (the builder then falls back to standard).
+    val timerEndAtMs: Long? = null,
+    val timerColor: String? = null
 ) {
     companion object {
         private fun String?.blankToNull(): String? = this?.takeIf { it.isNotBlank() }
+
+        // Carousels show at most this many slides (the CRM allows 2–5).
+        internal const val MAX_SLIDES = 5
+
+        // `slides` is a JSON-encoded list of image URLs ("[\"https://…\",…]"). Anything that
+        // isn't a JSON array of http(s) strings is ignored rather than failing the whole push.
+        internal fun parseSlides(raw: String?): List<String> {
+            raw ?: return emptyList()
+            return try {
+                val array = org.json.JSONArray(raw)
+                (0 until array.length())
+                    .mapNotNull { array.optString(it, null)?.trim() }
+                    .filter { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+                    .take(MAX_SLIDES)
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+
+        // timer_end_at is epoch milliseconds; a value that looks like seconds is scaled up.
+        // Without it, the countdown runs timer_minutes from now. Null when neither is a number.
+        internal fun parseTimerEndAt(endAtRaw: String?, minutesRaw: String?, nowMs: Long): Long? {
+            endAtRaw?.trim()?.toDoubleOrNull()?.toLong()?.takeIf { it > 0 }?.let { endAt ->
+                return if (endAt < 1_000_000_000_000L) endAt * 1000 else endAt
+            }
+            val minutes = minutesRaw?.trim()?.toDoubleOrNull()?.takeIf { it > 0 } ?: return null
+            return nowMs + (minutes * 60_000).toLong()
+        }
 
         fun fromData(data: Map<String, String>): PushNotificationPayload? {
             val title = data["title"].blankToNull() ?: return null
@@ -61,7 +97,14 @@ internal data class PushNotificationPayload(
                 channel                 = data["channel"].blankToNull(),
                 templateId              = data["template_id"].blankToNull(),
                 actionId                = data["action_id"].blankToNull(),
-                deepLink                = data["deep_link"].blankToNull()
+                deepLink                = data["deep_link"].blankToNull(),
+                slides                  = parseSlides(data["slides"].blankToNull()),
+                timerEndAtMs            = parseTimerEndAt(
+                    data["timer_end_at"].blankToNull(),
+                    data["timer_minutes"].blankToNull(),
+                    System.currentTimeMillis()
+                ),
+                timerColor              = data["timer_color"].blankToNull()
             )
         }
     }

@@ -30,7 +30,7 @@ Add to your app-level `build.gradle` or `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("io.github.wynta-git:signal-android-sdk:1.6.7")
+    implementation("io.github.wynta-git:signal-android-sdk:1.6.10")
 }
 ```
 
@@ -463,11 +463,13 @@ If `title`/`body` aren't present in the data map, `handleRemoteMessage` treats i
 
 | Field | Scope | Description |
 |---|---|---|
-| `template` | all | `"standard"` \| `"branded"` \| `"hero_banner"` \| `"avatar"` (case-insensitive; unrecognized values fall back to `standard`) |
+| `template` | all | `"standard"` \| `"branded"` \| `"hero_banner"` \| `"avatar"` \| `"photo_carousel"` \| `"countdown"` \| `"countdown_bar"` (case-insensitive; unrecognized values fall back to `standard`) |
 | `title` / `content` | all | Required — the notification text. `content` is the current field name for the body text; `body` is still accepted as a fallback for older campaigns |
 | `bg_color` | `branded` only | e.g. `"#3A4CE0"` — fills the whole card (rounded corners on API 31+, flat fill pre-31), ignored for other templates. `accentColorHex` is still accepted as a fallback |
 | `image_url` | `standard`, `branded` | "Add a rich image": shown full width above the title/body in the expanded notification (the collapsed view stays text-only). If absent or the download fails, the push shows without an image. Branded no longer shows an icon beside the text |
 | `banner_url` | `avatar` | The circular avatar on the left (`image_url` is accepted as a fallback), with title/body beside it (one-line title, short body). Same layout collapsed and expanded. The badge on its corner is the app's small notification icon, on a circle in `notificationColorResId` (teal if unset). Falls back to `standard` if absent or the download fails. |
+| `slides` | `photo_carousel` | JSON-encoded list of 2–5 image URLs. Expanded view: the slides cropped to 2:1, advancing by themselves every 3 seconds with page dots, then title/body. Collapsed view: title/body. `slider_transition` is ignored for now (notifications can't take swipes). Fewer than 2 slides downloaded → `standard`. |
+| `timer_end_at` / `timer_minutes` / `timer_color` | `countdown`, `countdown_bar` | Title/body with a live `HH:MM:SS` countdown to `timer_end_at` (epoch ms; else `timer_minutes` from receipt) in `timer_color` (red if unset), plus `image_url` above them when expanded. Ticks on Android 7+ (5–6 show the end time); the notification removes itself at zero (Android 8+). No usable timer, or already ended → `standard`. `countdown_bar` is drawn as `countdown` (no bar yet). |
 | `banner_url` | `hero_banner` only | Full-bleed image with title/body overlaid directly at the bottom; on API 31+ the card is sized to the image's real aspect ratio so it isn't cropped. Falls back to the `standard` layout if the download fails or the field is absent. `imageUrl` is still accepted as a fallback |
 | `text_color` | all | e.g. `"#FFFFFF"` — overrides the title/body text color on all three templates (unlike `bg_color`/`banner_url`/the rich image, not scoped to one template). Ignored if invalid/absent, in which case each template's default text color applies |
 | `notification_tap_type` | all | `"dismiss"` \| `"deeplink"` \| `"share"` \| `"call"` \| `"track_event"` — see [8.3](#83-tap-handling--deep-links) |

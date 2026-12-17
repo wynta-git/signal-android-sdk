@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "photo_carousel" page dot, in the notification text colour: dark here, white in
+     drawable-night. Inactive dots are dimmed with setImageAlpha by the builder. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#FF202124" />
+    <size android:width="6dp" android:height="6dp" />
+</shape>

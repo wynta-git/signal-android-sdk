@@ -13,6 +13,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
+import android.os.SystemClock
+import android.text.format.DateFormat
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
@@ -24,6 +26,10 @@ import com.signalsdk.models.PushNotificationPayload
 import com.signalsdk.utils.Logger
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Date
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 // Builds and shows the campaign-push notification described by a PushNotificationPayload.
 // Owns the "SDK renders the push" half of the feature — SignalSDK.handleNotificationClick
@@ -55,6 +61,25 @@ internal object PushNotificationBuilder {
     // Matches the 48dp wynta_avatar ImageView; the bitmap is cropped to a circle at this size.
     private const val AVATAR_SIZE_DP = 48f
 
+    // "countdown" / "countdown_bar" — a live countdown to timer_end_at. "countdown_bar" is drawn
+    // as "countdown" for now (no progress bar yet). Default timer color matches the CRM preview.
+    internal const val TEMPLATE_COUNTDOWN = "countdown"
+    internal const val TEMPLATE_COUNTDOWN_BAR = "countdown_bar"
+    private const val DEFAULT_TIMER_COLOR = "#E53935"
+    // A countdown with less than this left is shown as a plain standard push instead.
+    private const val MIN_TIMER_REMAINING_MS = 1_000L
+
+    // "photo_carousel" — 2–5 images from `slides`, advancing by themselves.
+    internal const val TEMPLATE_PHOTO_CAROUSEL = "photo_carousel"
+    private const val MIN_CAROUSEL_SLIDES = 2
+    // Slides are cropped to 2:1 at this width, RGB_565, so five of them (~360 KB each) stay well
+    // under the size at which Android strips a notification's custom views.
+    private const val SLIDE_WIDTH_PX = 600
+    private const val SLIDE_HEIGHT_PX = 300
+    // All slides download in parallel; whatever hasn't arrived by then is left out.
+    private const val SLIDES_TOTAL_TIMEOUT_MS = 15_000L
+    private val DOT_IDS = intArrayOf(R.id.wynta_dot_1, R.id.wynta_dot_2, R.id.wynta_dot_3, R.id.wynta_dot_4, R.id.wynta_dot_5)
+
     fun show(context: Context, payload: PushNotificationPayload, smallIconResId: Int, defaultNotificationColor: Int?) {
         val notificationManager = NotificationManagerCompat.from(context)
 
@@ -73,25 +98,50 @@ internal object PushNotificationBuilder {
         val brandedAccentColorHex = payload.accentColorHex.takeIf { payload.template == "branded" }
         val resolvedColor = resolveColor(brandedAccentColorHex, defaultNotificationColor)
 
-        val template = when (payload.template) {
-            "standard", "branded", "hero_banner", TEMPLATE_AVATAR -> payload.template
+        val baseTemplate = when (payload.template) {
+            "standard", "branded", "hero_banner", TEMPLATE_AVATAR,
+            TEMPLATE_COUNTDOWN, TEMPLATE_COUNTDOWN_BAR, TEMPLATE_PHOTO_CAROUSEL -> payload.template
             else -> {
                 Logger.log(
                     "PushNotificationBuilder: unrecognized template '${payload.template}' — rendering as " +
                         "standard (title/body only). Expected exactly \"standard\", \"branded\", " +
-                        "\"hero_banner\", or \"$TEMPLATE_AVATAR\" — check for typos/spacing (e.g. \"hero banner\" vs \"hero_banner\")."
+                        "\"hero_banner\", \"$TEMPLATE_AVATAR\", \"$TEMPLATE_COUNTDOWN\", \"$TEMPLATE_COUNTDOWN_BAR\" or " +
+                        "\"$TEMPLATE_PHOTO_CAROUSEL\" — check for typos/spacing (e.g. \"hero banner\" vs \"hero_banner\")."
                 )
                 "standard"
             }
         }
 
-        // The rich image is "standard"/"branded" only, and only in the expanded view: the
-        // collapsed view is capped at ~64dp, so it gets the same layout without the image.
+        // countdown / photo_carousel need data the push may lack: a timer that hasn't already run
+        // out, and at least two slide images that downloaded. Without it they're drawn as
+        // "standard" (title/body, plus image_url if any), never a broken layout.
+        val nowMs = System.currentTimeMillis()
+        val timerEndAtMs = payload.timerEndAtMs
+            ?.takeIf { baseTemplate == TEMPLATE_COUNTDOWN || baseTemplate == TEMPLATE_COUNTDOWN_BAR }
+            ?.takeIf { it - nowMs >= MIN_TIMER_REMAINING_MS }
+        val slideImages = if (baseTemplate == TEMPLATE_PHOTO_CAROUSEL) downloadSlides(payload.slides) else emptyList()
+        val template = when {
+            (baseTemplate == TEMPLATE_COUNTDOWN || baseTemplate == TEMPLATE_COUNTDOWN_BAR) && timerEndAtMs == null -> {
+                Logger.log("PushNotificationBuilder: countdown has no usable timer_end_at/timer_minutes or has ended — rendering as standard")
+                "standard"
+            }
+            baseTemplate == TEMPLATE_PHOTO_CAROUSEL && slideImages.size < MIN_CAROUSEL_SLIDES -> {
+                Logger.log("PushNotificationBuilder: carousel has ${slideImages.size} usable slide image(s) — rendering as standard")
+                "standard"
+            }
+            else -> baseTemplate
+        }
+
+        // The rich image is "standard"/"branded"/"countdown" only, and only in the expanded view:
+        // the collapsed view is capped at ~64dp, so it gets the same layout without the image.
         // Downloaded once here so both views don't fetch it. A failed download just means no image.
-        val richImage = payload.richImageUrl
-            ?.takeIf { template == "standard" || template == "branded" }
-            ?.let { downloadBitmap(it) }
-            ?.let { prepareRichImage(context, it) }
+        // A carousel that fell back to standard with a single slide shows that slide instead.
+        val richImage = (
+            payload.richImageUrl
+                ?.takeIf { template == "standard" || template == "branded" || template == TEMPLATE_COUNTDOWN || template == TEMPLATE_COUNTDOWN_BAR }
+                ?.let { downloadBitmap(it) }
+                ?: slideImages.singleOrNull()?.takeIf { baseTemplate == TEMPLATE_PHOTO_CAROUSEL }
+            )?.let { prepareRichImage(context, it) }
 
         fun buildView(withRichImage: Boolean): RemoteViews {
             val image = richImage.takeIf { withRichImage }
@@ -99,6 +149,10 @@ internal object PushNotificationBuilder {
                 "branded" -> buildBrandedView(context, payload, resolvedColor, image)
                 "hero_banner" -> buildHeroBannerView(context, payload)
                 TEMPLATE_AVATAR -> buildAvatarView(context, payload, icon, resolvedColor)
+                TEMPLATE_COUNTDOWN, TEMPLATE_COUNTDOWN_BAR ->
+                    buildCountdownView(context, payload, image, timerEndAtMs ?: nowMs, expanded = withRichImage)
+                TEMPLATE_PHOTO_CAROUSEL ->
+                    if (withRichImage) buildCarouselView(context, payload, slideImages) else buildStandardView(context, payload, null)
                 else -> buildStandardView(context, payload, image)
             }
             // Unlike accentColorHex/imageUrl/richImageUrl (scoped to their templates), textColor
@@ -117,7 +171,9 @@ internal object PushNotificationBuilder {
         }
 
         val expandedView = buildView(withRichImage = true)
-        val collapsedView = if (richImage != null) buildView(withRichImage = false) else expandedView
+        // countdown / photo_carousel always get their own collapsed view (one-line text, no slides).
+        val hasOwnCollapsedView = template == TEMPLATE_COUNTDOWN || template == TEMPLATE_COUNTDOWN_BAR || template == TEMPLATE_PHOTO_CAROUSEL
+        val collapsedView = if (richImage != null || hasOwnCollapsedView) buildView(withRichImage = false) else expandedView
 
         val builder = NotificationCompat.Builder(context, SignalSDK.DEFAULT_CHANNEL_ID)
             .setContentTitle(payload.title)
@@ -146,6 +202,11 @@ internal object PushNotificationBuilder {
         resolvedColor?.let { color ->
             builder.color = color
             builder.setColorized(false)
+        }
+
+        // A countdown push removes itself when the timer reaches zero (Android 8+).
+        timerEndAtMs?.takeIf { template == TEMPLATE_COUNTDOWN || template == TEMPLATE_COUNTDOWN_BAR }?.let {
+            builder.setTimeoutAfter((it - System.currentTimeMillis()).coerceAtLeast(1))
         }
 
         if (payload.notificationTapType == "dismiss") {
@@ -311,6 +372,117 @@ internal object PushNotificationBuilder {
         return output
     }
 
+    // Title/body with a live countdown to endAtMs under them (beside them when collapsed). Chronometer counts down on API 24+
+    // (ticked by the system, no app process needed); older devices show the end time instead.
+    private fun buildCountdownView(
+        context: Context,
+        payload: PushNotificationPayload,
+        richImage: Bitmap?,
+        endAtMs: Long,
+        expanded: Boolean
+    ): RemoteViews {
+        // Expanded: timer under the body, like the CRM preview. Collapsed (~64dp): one-line
+        // title/body with the timer beside them.
+        val layout = if (expanded) R.layout.wynta_notification_countdown else R.layout.wynta_notification_countdown_collapsed
+        return RemoteViews(context.packageName, layout).apply {
+            setTextViewText(R.id.wynta_title, payload.title)
+            setTextViewText(R.id.wynta_body, payload.body)
+            setRichImage(richImage)
+
+            val timerColor = parseColorOrNull(payload.timerColor) ?: Color.parseColor(DEFAULT_TIMER_COLOR)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                // Chronometer's base is on the elapsedRealtime clock: now + time left.
+                setChronometer(R.id.wynta_timer, SystemClock.elapsedRealtime() + (endAtMs - System.currentTimeMillis()), null, true)
+                setChronometerCountDown(R.id.wynta_timer, true)
+                setTextColor(R.id.wynta_timer, timerColor)
+            } else {
+                setViewVisibility(R.id.wynta_timer, View.GONE)
+                setViewVisibility(R.id.wynta_timer_static, View.VISIBLE)
+                setTextViewText(R.id.wynta_timer_static, "Ends " + DateFormat.getTimeFormat(context).format(Date(endAtMs)))
+                setTextColor(R.id.wynta_timer_static, timerColor)
+            }
+        }
+    }
+
+    // The slides in a ViewFlipper that auto-advances (wynta_notification_carousel.xml), with
+    // title/body below. Each slide carries its own dots, with its own dot highlighted.
+    private fun buildCarouselView(context: Context, payload: PushNotificationPayload, slides: List<Bitmap>): RemoteViews {
+        return RemoteViews(context.packageName, R.layout.wynta_notification_carousel).apply {
+            setTextViewText(R.id.wynta_title, payload.title)
+            setTextViewText(R.id.wynta_body, payload.body)
+            slides.forEachIndexed { index, bitmap ->
+                val slide = RemoteViews(context.packageName, R.layout.wynta_carousel_slide)
+                slide.setImageViewBitmap(R.id.wynta_slide_image, bitmap)
+                DOT_IDS.forEachIndexed { dot, dotId ->
+                    if (dot >= slides.size) {
+                        slide.setViewVisibility(dotId, View.GONE)
+                    } else {
+                        slide.setInt(dotId, "setImageAlpha", if (dot == index) 255 else 110)
+                    }
+                }
+                addView(R.id.wynta_carousel_flipper, slide)
+            }
+        }
+    }
+
+    // Downloads the carousel slides in parallel, keeping their order and dropping any that fail
+    // or don't arrive within SLIDES_TOTAL_TIMEOUT_MS. Each is cropped to a 2:1 slide bitmap.
+    private fun downloadSlides(urls: List<String>): List<Bitmap> {
+        if (urls.isEmpty()) return emptyList()
+        val executor = Executors.newFixedThreadPool(urls.size)
+        return try {
+            val futures = executor.invokeAll(
+                urls.map { url -> Callable { downloadBitmap(url, SLIDE_WIDTH_PX)?.let { cropToSlide(it) } } },
+                SLIDES_TOTAL_TIMEOUT_MS,
+                TimeUnit.MILLISECONDS
+            )
+            futures.mapNotNull { future ->
+                try {
+                    if (future.isCancelled) null else future.get()
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Logger.error("PushNotificationBuilder: carousel slide download failed", e)
+            emptyList()
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    // Center-crops to 2:1 and scales to SLIDE_WIDTH_PX x SLIDE_HEIGHT_PX in RGB_565 (half the
+    // bytes of ARGB, and slides need no transparency).
+    private fun cropToSlide(source: Bitmap): Bitmap {
+        val targetRatio = SLIDE_WIDTH_PX.toFloat() / SLIDE_HEIGHT_PX
+        val sourceRatio = source.width.toFloat() / source.height
+        val (cropW, cropH) = if (sourceRatio > targetRatio) {
+            (source.height * targetRatio).toInt() to source.height
+        } else {
+            source.width to (source.width / targetRatio).toInt()
+        }
+        val left = (source.width - cropW) / 2
+        val top = (source.height - cropH) / 2
+        val output = Bitmap.createBitmap(SLIDE_WIDTH_PX, SLIDE_HEIGHT_PX, Bitmap.Config.RGB_565)
+        Canvas(output).drawBitmap(
+            source,
+            android.graphics.Rect(left, top, left + cropW.coerceAtLeast(1), top + cropH.coerceAtLeast(1)),
+            android.graphics.Rect(0, 0, SLIDE_WIDTH_PX, SLIDE_HEIGHT_PX),
+            Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+        return output
+    }
+
+    private fun parseColorOrNull(hex: String?): Int? {
+        hex ?: return null
+        return try {
+            Color.parseColor(hex.trim())
+        } catch (e: IllegalArgumentException) {
+            Logger.log("PushNotificationBuilder: invalid color '$hex', using default")
+            null
+        }
+    }
+
     private fun buildContentIntent(context: Context, payload: PushNotificationPayload): PendingIntent? {
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
         launchIntent.apply {
@@ -335,7 +507,9 @@ internal object PushNotificationBuilder {
 
     // Best-effort synchronous download — caller already runs off the main thread
     // (SignalSDK.handleRemoteMessage dispatches via the SDK's coroutine scope on Dispatchers.IO).
-    private fun downloadBitmap(url: String): Bitmap? {
+    // minWidthPx, when set, decodes at a reduced size (power-of-two sampling) that's still at least
+    // that wide — used for carousel slides so several full-size photos don't exhaust memory.
+    private fun downloadBitmap(url: String, minWidthPx: Int? = null): Bitmap? {
         return try {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = IMAGE_TIMEOUT_MS
@@ -353,7 +527,17 @@ internal object PushNotificationBuilder {
                 return null
             }
 
-            connection.inputStream.use { BitmapFactory.decodeStream(it) }
+            if (minWidthPx == null) {
+                connection.inputStream.use { BitmapFactory.decodeStream(it) }
+            } else {
+                val bytes = connection.inputStream.use { it.readBytes() }
+                if (bytes.size > MAX_IMAGE_BYTES) return null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= minWidthPx) sample *= 2
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            }
         } catch (e: Exception) {
             Logger.error("PushNotificationBuilder: image download failed for $url", e)
             null
